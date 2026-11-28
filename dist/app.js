@@ -1,40 +1,108 @@
-﻿const get = id => document.getElementById(id);
-const key = 'bracket-64-v1';
-function readState() {
-  const saved = JSON.parse(localStorage.getItem(key));
-  const normalized = Bracket.normalize(saved);
-  if (saved?.winners?.third && allMatches(normalized).at(-1).teams.includes(saved.winners.third)) normalized.winners.third = saved.winners.third;
-  return { ...normalized, games: saved?.games ?? {}, active: saved?.active ?? null };
+const get = id => document.getElementById(id);
+const now = Date.now;
+const allMatches = Bracket.arenaMatches;
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('robot-sumo-turnamen-v1') : null;
+const storage = {
+  getItem: name => localStorage.getItem(name),
+  setItem: (name, value) => localStorage.setItem(name, value)
+};
+const arenaPreference = 'robot-sumo-arena';
+const stores = [1, 2].map(arena => Store(Tournament, storage, navigator.locks, channel, arena));
+let preferredArena;
+try { preferredArena = Number(storage.getItem(arenaPreference)); } catch { /* Selection still works in this tab. */ }
+if (preferredArena !== 1 && preferredArena !== 2) preferredArena = 0;
+const arenaOptions = document.querySelectorAll('[data-arena]');
+for (const option of arenaOptions) {
+  option.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    preferredArena = Number(option.dataset.arena);
+    try { storage.setItem(arenaPreference, String(preferredArena)); } catch { /* Selection still works in this tab. */ }
+  });
 }
-let state = { ...Bracket.defaults(), games: {}, active: null };
-try { state = readState(); } catch { warn('Data bagan tersimpan tidak dapat dibaca.'); }
-const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(key) : null;
 
-function allMatches(snapshot) {
-  const columns = Bracket.matches(snapshot.winners, snapshot.pdfDraw);
-  const teams = columns[4].map(match => match.winner && match.teams.find(seed => seed !== match.winner));
-  return [...columns.flat(), { id: 'third', round: 5, index: 0, teams, code: snapshot.pdfDraw ? 27 : null,
-    winner: teams.includes(snapshot.winners.third) && teams.every(Boolean) ? snapshot.winners.third : null }];
+function route() {
+  const parts = location.hash.slice(1).split('/');
+  const [mode, arena, view, id] = parts;
+  if (mode === 'arena' && (arena === '1' || arena === '2')) return [Number(arena), view, id];
+  return [preferredArena, mode, arena];
 }
 
-function saveChange(update) {
-  try {
-    const next = update(readState());
-    if (!next) return false;
-    localStorage.setItem(key, JSON.stringify(next));
-    state = next;
-    warn('');
-  } catch {
-    warn('Perubahan gagal disimpan. Aplikasi masih menggunakan data terakhir yang tersimpan.');
-    return false;
+const arenaLink = (view = '', id = '') => '#arena/' + state.arena + (view ? '/' + view : '') + (id ? '/' + id : '');
+let store;
+let state;
+let storageReadable = true;
+let saving = false;
+
+function openArena(arena) {
+  const nextStore = stores[arena - 1];
+  if (nextStore === store) return false;
+  store = nextStore;
+  if (!store) return true;
+  get('reset-score-status').textContent = '';
+  storageReadable = true;
+  warn(store.canWrite ? '' : 'Buka aplikasi melalui HTTPS di browser yang mendukung Web Locks.');
+  try { state = store.read(); }
+  catch {
+    state = Tournament.fresh(arena);
+    storageReadable = false;
+    warn('Data turnamen tersimpan tidak dapat dibaca.');
   }
-  channel?.postMessage('updated');
+  loadZoom();
+  for (const option of arenaOptions) {
+    if (Number(option.dataset.arena) === arena) option.setAttribute('aria-current', 'page');
+    else option.removeAttribute('aria-current');
+  }
   return true;
+}
+
+const editableStorage = () => store?.canWrite && storageReadable && !saving && route()[0] === state.arena;
+
+async function action(type, fields = {}) {
+  if (!editableStorage()) return false;
+  const currentStore = store;
+  const { expectedRevision = state.revision, ...payload } = fields;
+  saving = true;
+  try {
+    const next = await currentStore.action(type, payload, expectedRevision);
+    if (store === currentStore) {
+      state = next;
+      warn('');
+    }
+    return true;
+  } catch (error) {
+    if (store === currentStore) {
+      warn(error.message);
+      try { state = store.read(); }
+      catch { storageReadable = false; }
+    }
+    return false;
+  } finally {
+    saving = false;
+    if (store) loadZoom();
+    drawLive();
+  }
 }
 
 function warn(message) {
   get('warning').textContent = message;
   get('warning').hidden = !message;
+}
+
+function downloadExcel(id) {
+  try {
+    const exportedAt = now();
+    const rows = Tournament.exportRows(state, exportedAt, id);
+    if (!rows) return warn('Pertandingan tidak tersedia untuk diekspor.');
+    const url = URL.createObjectURL(new Blob([ExcelWorkbook(rows)], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    }));
+    const link = document.createElement('a');
+    link.href = url;
+    const localTime = new Date(exportedAt).toTimeString().slice(0, 8).replaceAll(':', '-');
+    link.download = localTime + '.xlsx';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch { warn('File Excel gagal dibuat.'); drawLive(); }
 }
 
 const viewport = get('viewport');
@@ -85,19 +153,18 @@ viewport.addEventListener('click', event => {
   event.stopPropagation();
 }, true);
 
-const roundNav = get('rounds');
-const width = 6 * 264 - 12;
-const height = 32 * 106 + 64;
+const roundNav = get('round-buttons');
+const width = () => (state.arena === 2 ? 3 : 6) * 264 - 12;
+const firstMatchCenter = 133;
 const x = round => 16 + round * 264;
-const y = (round, index) => 113 + ((index + .5) * 2 ** round - .5) * 106;
-board.style.width = width + 'px';
-board.style.height = height + 'px';
+const y = (round, index) => firstMatchCenter + ((index + .5) * 2 ** round - .5 - (state.arena === 2 ? 16 : 0)) * 106;
 
 function jumpToRound(round) {
-  const column = Bracket.matches(state.winners, state.pdfDraw)[round].filter(match => !match.bye);
+  const column = allMatches(state).filter(match => match.round === round && match.id !== 'third');
   const match = column.find(match => !match.winner && match.teams.every(Boolean)) ?? column[0];
+  if (!match) return;
   const scale = state.zoom / 100;
-  viewport.scrollTo((x(round) - 16) * scale, Math.max(0, (y(round, match.index) - 113) * scale));
+  viewport.scrollTo((x(round) - 16) * scale, Math.max(0, (y(round, match.index) - firstMatchCenter) * scale));
   viewport.focus({ preventScroll: true });
 }
 
@@ -113,16 +180,64 @@ function position(element, left, top) {
   element.style.top = top + 'px';
 }
 
-function render(focusId) {
-  const columns = Bracket.matches(state.winners, state.pdfDraw).map(column => column.filter(match => !match.bye));
-  const total = state.pdfDraw ? 47 : 64;
-  get('format').textContent = (state.pdfDraw ? 47 : 64) + ' tim · Sistem gugur';
-  columns[5].push(allMatches(state).at(-1));
+function editHandoff(match, feeders) {
+  const dialog = get('handoff-dialog');
+  const fields = get('handoff-fields');
+  const form = get('handoff-form');
+  const error = get('handoff-error');
+  const submit = get('handoff-submit');
+  const revision = state.revision;
+  get('handoff-title').textContent = 'Isi peserta M' + match.code;
+  error.hidden = true;
+  submit.disabled = false;
+  fields.replaceChildren();
+  const selections = feeders.map((feeder, side) => {
+    const label = document.createElement('label');
+    label.textContent = 'Pemenang M' + feeder.code;
+    const select = document.createElement('select');
+    select.required = true;
+    select.append(new Option('Pilih tim', ''));
+    const seeds = [...feeder.teams].sort((a, b) => state.names[a - 1].localeCompare(state.names[b - 1], 'id'));
+    for (const seed of seeds) select.append(new Option(state.names[seed - 1], seed));
+    select.value = match.teams[side] ?? '';
+    label.append(select);
+    fields.append(label);
+    return select;
+  });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const value = selections.map(select => Number(select.value));
+    const saved = await action('handoff', { matchId: match.id, value, expectedRevision: revision });
+    if (!dialog.open) return;
+    if (saved) {
+      dialog.close();
+      get('handoff-' + match.id)?.focus({ preventScroll: true });
+    } else {
+      error.textContent = get('warning').textContent || 'Peserta gagal disimpan.';
+      error.textContent += ' Tutup formulir dan buka kembali untuk memuat data terbaru.';
+      error.hidden = false;
+    }
+  };
+  dialog.showModal();
+}
+
+get('handoff-cancel').onclick = () => get('handoff-dialog').close();
+
+function render() {
+  get('reset-score').disabled = !editableStorage();
+  const matches = allMatches(state);
+  const assignments = state.assignments ?? {};
+  const columns = Bracket.rounds.map((_, round) => matches.filter(match => match.round === round));
+  const total = matches.length;
   const fragment = document.createDocumentFragment();
   for (const [round, column] of columns.entries()) {
     const complete = column.filter(match => match.winner).length;
-    const roundName = state.pdfDraw && round === 0 ? 'Babak pendahuluan' : Bracket.rounds[round];
-    roundNav.children[round].textContent = roundName + ' · ' + complete + '/' + column.length;
+    const roundName = Bracket.rounds[round];
+    roundNav.children[round].textContent = roundName + (column.length ? ' · ' + complete + '/' + column.length : '');
+    roundNav.children[round].disabled = !column.length;
+    if (!column.length) continue;
     const title = document.createElement('h2');
     title.className = 'round-title';
     title.textContent = roundName;
@@ -130,8 +245,11 @@ function render(focusId) {
     fragment.append(title);
     for (const match of column) {
       const center = y(round, match.index) + (match.id === 'third' ? 132 : 0);
-      if (round < 5) {
-        const target = y(round + 1, Math.floor(match.index / 2));
+      const parentIndex = Math.floor(match.index / 2);
+      const parentId = (round + 1) + '-' + parentIndex;
+      if (round < 5 && !match.empty && columns[round + 1].some(item => item.id === parentId) &&
+          !Object.hasOwn(assignments, Bracket.slotKey(parentId, match.index % 2))) {
+        const target = y(round + 1, parentIndex);
         const from = document.createElement('div');
         from.className = 'connector';
         position(from, x(round) + 220, Math.min(center, target));
@@ -140,7 +258,8 @@ function render(focusId) {
         from.style.borderRightWidth = '1px';
         from.style[center < target ? 'borderTopWidth' : 'borderBottomWidth'] = '1px';
         fragment.append(from);
-        if (match.index % 2 === 0) {
+        if (match.index % 2 === 0 || Object.hasOwn(assignments, Bracket.slotKey(parentId, 0)) ||
+            !column.some(item => item.index === match.index - 1 && !item.empty)) {
           const to = document.createElement('div');
           to.className = 'connector';
           position(to, x(round) + 243, target);
@@ -153,9 +272,12 @@ function render(focusId) {
       const card = document.createElement('div');
       card.className = 'match';
       const labels = [];
-      if (match.code) labels.push('M' + match.code);
+      if (state.pdfDraw) labels.push(Bracket.codeFor(match, true));
       if (match.id === 'third') labels.push('Perebutan juara 3');
-      if (match.id === state.active && !match.winner) labels.push('Berlangsung');
+      if (match.bye) labels.push('Bye');
+      if (match.empty) labels.push('Kosong');
+      const isActive = match.id === state.active;
+      if (isActive && !match.winner) labels.push('Terpilih');
       if (labels.length) card.dataset.label = labels.join(' · ');
       if (match.teams.every(Boolean) && !match.winner) card.classList.add('ready');
       card.setAttribute('role', 'group');
@@ -166,43 +288,55 @@ function render(focusId) {
         button.id = 'team-' + match.id + '-' + slot;
         button.className = 'team';
         button.disabled = !match.teams.every(Boolean);
-        button.setAttribute('aria-pressed', String(seed !== null && seed === match.winner));
         const number = document.createElement('span');
         number.className = 'seed';
         number.textContent = seed ?? '–';
         const name = document.createElement('span');
         name.className = 'team-name';
-        name.textContent = seed ? state.names[seed - 1] : 'Menunggu pemenang';
+        const vacant = match.empty || Object.hasOwn(assignments, Bracket.slotKey(match.id, slot));
+        name.textContent = seed ? state.names[seed - 1] : vacant ? 'Slot kosong' : 'Menunggu pemenang';
         button.title = name.textContent;
         button.append(number, name);
         const score = document.createElement('span');
         score.className = 'row-score';
         const game = state.games[match.id];
-        score.textContent = game ? MatchPlay.wins(game)[slot] : '–';
+        score.textContent = game ? MatchPlay.scores(game)[slot] : !match.winner && match.teams.every(Boolean) ? 0 : '–';
         button.append(score);
-        button.removeAttribute('aria-pressed');
         button.classList.toggle('winner', seed !== null && seed === match.winner);
         button.setAttribute('aria-label', name.textContent + ', ' + (match.winner ? 'hasil pertandingan' :
-          state.active === match.id ? 'pertandingan berlangsung' : 'buka pertandingan'));
-        button.onclick = () => { location.hash = 'referee/' + match.id; };
+          isActive ? 'pertandingan terpilih' : 'buka pertandingan'));
+        button.onclick = () => { location.hash = arenaLink('referee', match.id); };
         card.append(button);
+      }
+      const feeders = Bracket.handoffFeeders(match);
+      if (feeders.length && !state.games[match.id] && !match.winner) {
+        const edit = document.createElement('button');
+        edit.id = 'handoff-' + match.id;
+        edit.className = 'handoff-button';
+        edit.textContent = match.teams.every(Boolean) ? 'Ubah peserta' : 'Isi peserta';
+        edit.setAttribute('aria-label', edit.textContent + ' M' + match.code);
+        edit.disabled = !editableStorage();
+        edit.onclick = () => editHandoff(match, feeders);
+        card.append(edit);
       }
       fragment.append(card);
     }
   }
   board.replaceChildren(fragment);
-  const champion = columns[5][0].winner;
-  const completed = Object.keys(state.winners).length;
+  const champion = matches.find(match => match.id === '5-0')?.winner;
+  const completed = matches.filter(match => match.winner).length;
   get('summary-label').textContent = champion ? 'JUARA' : 'PERTANDINGAN SELESAI';
   get('summary').textContent = champion ? state.names[champion - 1] : completed + ' / ' + total;
   get('progress').max = total;
   get('progress').value = completed;
-  if (focusId) get(focusId).focus({ preventScroll: true });
 }
 
 function applyZoom(scale) {
+  const height = y(0, 31) + 57;
+  board.style.width = width() + 'px';
+  board.style.height = height + 'px';
   board.style.transform = 'scale(' + scale + ')';
-  surface.style.width = width * scale + 'px';
+  surface.style.width = width() * scale + 'px';
   surface.style.height = height * scale + 'px';
   get('reset').textContent = state.zoom + '%';
   get('reset').setAttribute('aria-label', 'Skala ' + state.zoom + '%. Kembalikan ke 100%');
@@ -216,7 +350,8 @@ function zoom(next) {
   const centerY = viewport.clientHeight / 2;
   const left = (viewport.scrollLeft + centerX) * ratio - centerX;
   const top = (viewport.scrollTop + centerY) * ratio - centerY;
-  if (!saveChange(latest => ({ ...latest, zoom: next }))) return;
+  state.zoom = next;
+  try { storage.setItem(store.key + '-zoom', String(next)); } catch { /* Zoom remains available in this tab. */ }
   applyZoom(next / 100);
   viewport.scrollTo(left, top);
 }
@@ -225,54 +360,23 @@ get('out').onclick = () => zoom(state.zoom - 25);
 get('in').onclick = () => zoom(state.zoom + 25);
 get('reset').onclick = () => zoom(100);
 
-const editor = get('editor');
-const fields = get('fields');
-get('set-default').onclick = () => {
-  if (saveChange(latest => {
-    const names = Bracket.roster.map((name, i) => name ?? Bracket.defaultName(i + 1));
-    if (latest.pdfDraw && names.every((name, i) => name === latest.names[i])) return null;
-    const hasResults = Object.keys(latest.winners).length || Object.keys(latest.games).length;
-    const message = !latest.pdfDraw && hasResults
-      ? 'Muat bagan 47 tim dari Braket.pdf? Skor, hasil, dan pertandingan aktif akan dihapus.'
-      : 'Muat nama tim dan bagan bawaan dari Braket.pdf?';
-    if (!confirm(message)) return null;
-    return latest.pdfDraw ? { ...latest, names } :
-      { ...latest, pdfDraw: true, names, winners: {}, games: {}, active: null };
-  })) {
-    render();
-    viewport.scrollTo(0, 0);
+get('export-all').onclick = () => downloadExcel();
+get('reset-score').onclick = async () => {
+  if (!editableStorage()) return;
+  const { arena, revision } = state;
+  const status = get('reset-score-status');
+  const participants = arena === 1 ? ' Peserta manual M23 dan M24 juga dihapus.' : '';
+  if (!confirm(`Reset skor Arena ${arena}?\n\nSemua skor, hasil, dan riwayat timer di arena ini akan dihapus.${participants}\n\nTindakan ini tidak dapat dibatalkan.`)) return;
+  status.textContent = '';
+  const saved = await action('reset-arena', { expectedRevision: revision });
+  if (route()[0] === arena) {
+    status.textContent = saved ? `Arena ${arena} sudah direset.` : get('warning').textContent || 'Reset gagal.';
   }
 };
 
-get('edit').onclick = () => {
-  fields.replaceChildren(...state.names.flatMap((name, i) => {
-    if (state.pdfDraw && !Bracket.roster[i]) return [];
-    const label = document.createElement('label');
-    label.textContent = 'Posisi ' + (i + 1);
-    const input = document.createElement('input');
-    input.value = name;
-    input.dataset.seedIndex = i;
-    input.maxLength = 80;
-    label.append(input);
-    return label;
-  }));
-  editor.showModal();
-  fields.scrollTop = 0;
-};
-get('cancel').onclick = () => editor.close();
-get('team-form').onsubmit = event => {
-  event.preventDefault();
-  if (!saveChange(latest => {
-    if (latest.pdfDraw !== state.pdfDraw) return null;
-    for (const input of fields.querySelectorAll('input')) {
-      const i = Number(input.dataset.seedIndex);
-      latest.names[i] = input.value.trim() || (latest.pdfDraw ? Bracket.roster[i] : Bracket.defaultName(i + 1));
-    }
-    return latest;
-  })) return;
-  render();
-  editor.close();
-};
-
-applyZoom(state.zoom / 100);
-render();
+function loadZoom() {
+  try {
+    const zoom = Number(storage.getItem(store.key + '-zoom'));
+    state.zoom = [25, 50, 75, 100, 125, 150].includes(zoom) ? zoom : 100;
+  } catch { state.zoom = 100; }
+}

@@ -1,18 +1,4 @@
 ﻿const live = get('live');
-let ownsControls = false;
-let releaseControls;
-let requesting = false;
-const route = () => location.hash.slice(1).split('/');
-const matchLabels = {
-  Calling: 'Pemanggilan', Preparation: 'Persiapan', Round: 'Ronde', Timeout: 'Jeda waktu',
-  'Between rounds': 'Jeda antarronde', 'Extra time': 'Waktu tambahan',
-  'Sudden death': 'Sudden death', Tiebreak: 'Penentuan pemenang', 'Match result': 'Hasil pertandingan',
-  'Match complete': 'Pertandingan selesai', Ready: 'Siap',
-  'Robot ejected': 'Robot lawan keluar arena', 'Stayed in arena': 'Bertahan di dalam arena',
-  'Opponent motionless': 'Robot lawan tidak bergerak', 'Opponent passive': 'Robot lawan tidak berinteraksi',
-  Regulation: 'Ronde reguler', 'Faster ejection': 'Waktu menjatuhkan tercepat',
-  'Referee decision': 'Keputusan wasit'
-};
 const time = ms => {
   const seconds = Math.ceil(ms / 1000);
   return String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
@@ -28,325 +14,397 @@ function add(parent, tag, label, className) {
 
 function button(parent, label, action, primary = false) {
   const node = add(parent, 'button', label, primary ? 'primary' : '');
+  node.type = 'button';
   node.onclick = action;
   return node;
 }
 
-function changeMatch(id, update) {
-  if (!ownsControls) return;
-  if (saveChange(latest => {
-    const match = allMatches(latest).find(item => item.id === id);
-    return match?.teams.every(Boolean) ? update(latest, match) : null;
-  })) drawLive();
-  else if (!get('warning').hidden) drawLive();
-}
-
-function record(latest, match, winner, keepHistory) {
-  if (match.id !== 'third') {
-    latest.winners = Bracket.changeWinner(latest.winners, match, winner).next;
-  } else latest.winners.third = winner;
-
-  const before = new Map(allMatches(state).map(item => [item.id, item]));
-  const affected = allMatches(latest).filter(item =>
-    item.teams.some((team, i) => team !== before.get(item.id).teams[i]) &&
-    (state.games[item.id] || state.winners[item.id]));
-  if (!keepHistory && !confirm('Ubah pemenang dan hapus riwayat skor pertandingan ini?' +
-    (affected.length ? '\nPertandingan yang juga dihapus: ' + affected.map(item => matchName(item)).join(', ') : ''))) return null;
-  if (!keepHistory) delete latest.games[match.id];
-  for (const item of affected) {
-    delete latest.games[item.id];
-    delete latest.winners[item.id];
-    if (latest.active === item.id) latest.active = null;
-  }
-  return latest;
-}
-
 function matchName(match) {
-  if (match.code) return 'M' + match.code + ' · ' + (match.id === 'third' ? 'Perebutan juara 3' :
-    match.round === 0 ? 'Babak pendahuluan' : Bracket.rounds[match.round]);
-  return match.id === 'third' ? 'Perebutan juara 3' : Bracket.rounds[match.round] + ' · Pertandingan ' + (match.index + 1);
+  if (match.id === 'third') return 'M27 · Perebutan juara 3';
+  const round = Bracket.rounds[match.round];
+  return state.pdfDraw ? Bracket.codeFor(match, true) + ' · ' + round : round + ' · Pertandingan ' + (match.index + 1);
+}
+
+function link(parent, label, href) {
+  const anchor = add(parent, 'a', label);
+  anchor.href = href;
+  return anchor;
+}
+
+function projectorLink(parent) {
+  link(parent, 'Buka proyektor', arenaLink('display')).target = 'sumo-projector-' + state.arena;
+}
+
+function drawProjector(bar, match) {
+  add(bar, 'span', 'ARENA ' + state.arena + ' · KRPY × INSPIRE 2026', 'eyebrow');
+  button(bar, 'Layar penuh', async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  });
+  add(live, 'h1', match ? matchName(match) : 'Menunggu pertandingan');
+  const stage = add(live, 'section', '', 'score-stage');
+  const panel = add(stage, 'div', '', 'clock-panel');
+  const game = match && state.games[match.id];
+  const phase = game?.mode === 'manual' ? game.phases[game.selected] : null;
+  const timeout = MatchPlay.activeTimeout(game, now());
+  add(panel, 'p', match?.winner ? 'Pertandingan selesai' :
+    timeout ? 'Timeout' :
+      phase ? MatchPlay.labels[game.selected] : 'Timer pertandingan', 'eyebrow');
+  const reading = timeout ? MatchPlay.timeoutLeft(timeout, now()) : phase ? MatchPlay.left(phase, now()) : 0;
+  const clock = add(panel, 'strong', time(reading), 'clock');
+  clock.id = 'projector-clock';
+  clock.dataset.timeout = String(Boolean(timeout));
+  if (match?.winner) add(panel, 'strong', state.names[match.winner - 1] + ' menang', 'result');
+  if (!match?.teams.every(Boolean)) return;
+  const score = game ? MatchPlay.scores(game) : match.winner ? ['–', '–'] : [0, 0];
+  for (const [side, seed] of match.teams.entries()) {
+    const team = add(stage, 'div', '', 'score-team');
+    add(team, 'h2', state.names[seed - 1]);
+    add(team, 'strong', score[side], 'round-score');
+    add(team, 'span', 'Skor pertandingan', 'eyebrow');
+  }
+}
+
+function drawCurrentMatch() {
+  const board = get('current-match');
+  board.hidden = false;
+  board.replaceChildren();
+  const matches = allMatches(state);
+  const match = matches.find(item => item.id === state.active);
+  const game = match && state.games[match.id];
+  const info = add(board, 'div', '');
+  add(info, 'h2', match && !match.winner ? 'Pertandingan terpilih' : match ? 'Pertandingan terakhir' : 'Belum ada pertandingan terpilih');
+  add(info, 'p', match ? matchName(match) + ' · ' + match.teams.map(seed => state.names[seed - 1]).join(' vs. ') :
+    'Pilih pertandingan yang siap di bagan.');
+  if (game?.mode === 'manual' && !match.winner) {
+    const timeout = MatchPlay.activeTimeout(game, now());
+    const label = timeout ? 'Timeout' : MatchPlay.labels[game.selected];
+    add(info, 'p', label + ' · ' + MatchPlay.scores(game).join('–'));
+    const clock = add(info, 'strong', '');
+    clock.dataset.clockMatch = match.id;
+    clock.dataset.timeout = String(Boolean(timeout));
+  }
+  const ready = match && !match.winner ? match :
+    matches.find(item => !item.winner && !item.bye && item.teams.every(Boolean));
+  const links = add(board, 'div', '', 'match-links');
+  if (ready || match) link(links, 'Buka tampilan wasit', arenaLink('referee', (ready ?? match).id));
+  projectorLink(links);
+  if (match && !match.winner) {
+    button(links, 'Lepas pilihan', () => action('deactivate', { matchId: match.id })).disabled = !editableStorage();
+  }
+}
+
+function drawHandoffResults() {
+  get('handoff-results').hidden = state.arena !== 2;
+  if (state.arena !== 2) return;
+  const matches = allMatches(state).filter(match => match.code >= 44);
+  const complete = matches.filter(match => match.winner).length;
+  get('handoff-summary').textContent = 'Pemenang untuk Arena 1 · ' + complete + '/' + matches.length;
+  const winners = get('handoff-winners');
+  winners.replaceChildren();
+  for (const match of matches) {
+    add(winners, 'dt', Bracket.codeFor(match, true));
+    add(winners, 'dd', match.winner ? state.names[match.winner - 1] : 'Belum ada pemenang');
+  }
+}
+
+function inlineClock(panel, remaining, act) {
+  const clock = button(panel, time(remaining), () => {
+    clock.hidden = true;
+    hint.hidden = true;
+    form.hidden = false;
+    input.focus();
+    input.select();
+  });
+  clock.className = 'clock clock-edit';
+  clock.dataset.control = 'clock-face';
+  clock.setAttribute('aria-label', 'Edit timer, ' + time(remaining));
+  const hint = add(panel, 'small', 'Klik angka untuk atur detik');
+  const form = add(panel, 'form', '', 'inline-clock');
+  form.hidden = true;
+  const input = add(form, 'input', '');
+  input.type = 'text';
+  input.maxLength = 5;
+  input.required = true;
+  const seconds = String(Math.ceil(remaining / 1000));
+  input.value = seconds;
+  input.inputMode = 'numeric';
+  input.dataset.control = 'clock-face';
+  input.setAttribute('aria-label', 'Durasi timer dalam detik');
+  add(form, 'span', 'detik');
+  const error = add(form, 'small', '');
+  error.setAttribute('role', 'status');
+  const controls = add(form, 'div', '', 'clock-controls');
+  add(controls, 'button', 'Simpan', 'primary');
+  const cancel = () => {
+    form.hidden = true;
+    clock.hidden = hint.hidden = false;
+    input.value = seconds;
+    error.textContent = '';
+    clock.focus();
+  };
+  button(controls, 'Batal', cancel);
+  form.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); cancel(); }
+  });
+  input.oninput = () => { error.textContent = ''; };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const duration = MatchPlay.parseTime(input.value);
+    if (duration === null) {
+      error.textContent = 'Masukkan durasi antara 1 dan 3599 detik.';
+      input.focus();
+      return;
+    }
+    await act('duration', duration);
+  };
+  return clock;
+}
+
+function history(parent, game, names) {
+  const rounds = game.mode === 'manual' ? game.history?.rounds : game.rounds;
+  if (!rounds?.length) return;
+  const details = add(parent, 'details', '');
+  add(details, 'summary', 'Riwayat format lama');
+  const list = add(details, 'ol', '');
+  for (const point of rounds) add(list, 'li', point ? names[point.side] + ' · 1 poin' : 'Tanpa poin');
+  return details;
+}
+
+function confirmResult(match, game, names) {
+  const dialog = get('result-dialog');
+  const summary = get('result-summary');
+  const form = get('result-form');
+  const winner = get('result-winner');
+  const submit = get('result-submit');
+  const revision = state.revision;
+  summary.replaceChildren();
+  for (const [i, phase] of game.phases.slice(1).entries()) {
+    add(summary, 'p', MatchPlay.labels[i + 1] + ' · ' + phase.score.join('–') + ' · ' + time(MatchPlay.elapsed(phase, now())));
+  }
+  const [a, b] = MatchPlay.scores(game);
+  add(summary, 'p', 'Skor akhir · ' + a + '–' + b);
+  const manual = game.manualWinner || a === b;
+  if (game.manualWinner) {
+    const details = history(summary, game, names);
+    if (details) details.open = true;
+  }
+  winner.replaceChildren();
+  add(winner, 'option', 'Pilih pemenang').value = '';
+  for (const [i, name] of names.entries()) add(winner, 'option', name).value = i;
+  winner.value = manual ? '' : String(a > b ? 0 : 1);
+  winner.disabled = !manual;
+  submit.disabled = manual;
+  winner.onchange = () => { submit.disabled = winner.value === ''; };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (winner.value === '') return;
+    const value = Number(winner.value);
+    dialog.close();
+    await action('finalize', { matchId: match.id, value, expectedRevision: revision });
+  };
+  dialog.showModal();
 }
 
 function drawLive() {
-  const [view, id] = route();
+  const [arena, view, id] = route();
+  const changedArena = openArena(arena);
   const display = view === 'display';
-  const referee = view === 'referee';
-  live.hidden = !display && !referee;
-  get('bracket').hidden = !live.hidden;
+  get('arena-picker').hidden = Boolean(arena);
+  live.hidden = !arena || (!display && view !== 'referee');
+  get('bracket').hidden = !arena || !live.hidden;
+  if (!arena) {
+    live.replaceChildren();
+    return;
+  }
   if (live.hidden) {
+    live.replaceChildren();
+    drawCurrentMatch();
+    drawHandoffResults();
     applyZoom(state.zoom / 100);
     render();
+    if (changedArena) viewport.scrollTo(0, 0);
+    tick();
     return;
   }
 
-  const focus = live.contains(document.activeElement) ? document.activeElement.textContent : '';
+  const focused = live.contains(document.activeElement) ? document.activeElement : null;
+  const focusKey = focused?.dataset.control;
   live.replaceChildren();
   live.className = display ? 'projector' : 'referee';
   const bar = add(live, 'div', '', 'live-bar');
-  const match = allMatches(state).find(item => item.id === (display ? state.active : id));
-  const game = match && state.games[match.id];
-  if (display) {
-    add(bar, 'span', 'KRPY × INSPIRE 2026', 'eyebrow');
-    button(bar, 'Layar penuh', async () => {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    });
-  } else {
-    const back = add(bar, 'a', 'Kembali ke bagan');
-    back.href = '#';
-    const link = add(bar, 'a', 'Buka tampilan proyektor');
-    link.href = '#display';
-    link.target = 'sumo-projector';
-  }
-  if (!get('warning').hidden && !display) add(live, 'p', get('warning').textContent, 'live-warning').setAttribute('role', 'alert');
+  const projected = state.projected ?? state.active;
+  const match = allMatches(state).find(item => item.id === (display ? projected : id));
+  if (display) return drawProjector(bar, match);
+  link(bar, 'Kembali ke bagan', arenaLink());
+  add(bar, 'span', 'ARENA ' + arena, 'eyebrow');
+  projectorLink(bar);
+  if (match?.teams.every(Boolean)) button(bar, 'Ekspor Excel', () => downloadExcel(match.id));
+  if (!get('warning').hidden) add(live, 'p', get('warning').textContent, 'live-warning').setAttribute('role', 'alert');
   if (!match?.teams.every(Boolean)) {
-    add(live, 'h1', display ? 'Menunggu pertandingan' : 'Pertandingan belum siap');
+    add(live, 'h1', match ? 'Pertandingan belum siap' : 'Pertandingan tidak tersedia di Arena ' + arena);
     return;
   }
 
-  const heading = add(live, 'h1', 'Arena ' + (match.code >= 29 ? 2 : 1) + ' · ' + matchName(match));
-  heading.tabIndex = -1;
+  add(live, 'h1', matchName(match));
+  const game = state.games[match.id];
+  const manual = game?.mode === 'manual';
+  const phase = manual ? game.phases[game.selected] : null;
+  const timeout = MatchPlay.activeTimeout(game, now());
   const names = match.teams.map(seed => state.names[seed - 1]);
-  const editable = referee && ownsControls;
-  if (referee && !editable) add(live, 'p', navigator.locks ?
-    'Hanya dapat dilihat. Tutup jendela wasit lainnya, lalu buka kembali pertandingan ini.' :
-    'Kontrol wasit memerlukan browser yang mendukung Web Locks. Buka aplikasi melalui localhost atau HTTPS.', 'live-warning');
-
-  const act = (action, value) => changeMatch(match.id, (latest, current) => {
-    if (latest.active !== match.id || current.winner || !latest.games[match.id]) return null;
-    const previous = latest.games[match.id];
-    const next = MatchPlay.act(previous, action, value, Date.now(), match.id === '5-0' ? 3 : 2);
-    if (previous === next) return null;
-    latest.games[match.id] = next;
-    return latest;
-  });
-
+  const scores = game ? MatchPlay.scores(game) : match.winner ? ['–', '–'] : [0, 0];
+  const editable = editableStorage() && !match.winner;
+  const active = state.active === id;
+  const control = editable && active && manual;
+  const act = (name, value) => action('match', { matchId: id, action: name, value });
+  if (manual && !match.winner) {
+    const phases = add(live, 'div', '', 'phase-select');
+    phases.setAttribute('role', 'group');
+    phases.setAttribute('aria-label', 'Fase pertandingan');
+    for (const [index, label] of MatchPlay.labels.entries()) {
+      const choice = button(phases, label, () => act('select', index),
+        index === game.selected);
+      choice.setAttribute('aria-pressed', String(index === game.selected));
+      choice.dataset.control = 'phase-' + index;
+      choice.disabled = !control;
+    }
+  }
   const stage = add(live, 'section', '', 'score-stage');
-  const scores = game ? MatchPlay.wins(game) : ['–', '–'];
-  const isPlaying = game && ['Round', 'Extra time', 'Sudden death'].includes(game.phase);
-  const canPoint = isPlaying && !game.point &&
-    (game.phase === 'Sudden death' || (game.timer.deadline !== null && MatchPlay.left(game.timer, Date.now()) > 0));
-  const liveControl = editable && state.active === id && !match.winner;
-  const target = match.id === '5-0' ? 3 : 2;
-  const activeCount = game?.count && [0, 1].includes(game.count.side) ? game.count : null;
-  const clockPanel = document.createElement('div');
-  clockPanel.className = 'clock-panel';
-  stage.append(clockPanel);
+  const clockPanel = add(stage, 'div', '', 'clock-panel');
+  add(clockPanel, 'p', match.winner ? 'Pertandingan selesai' :
+    timeout ? 'Timeout' : manual ? MatchPlay.labels[game.selected] : 'Siap', 'eyebrow');
+  if (match.winner) {
+    add(clockPanel, 'strong', state.names[match.winner - 1] + ' menang', 'result');
+  } else if (timeout) {
+    const clock = add(clockPanel, 'strong', '', 'clock');
+    clock.dataset.clockMatch = match.id;
+    clock.dataset.timeout = 'true';
+    if (control) button(clockPanel, 'Akhiri timeout', () => act('end timeout'), true).dataset.control = 'timeout';
+  } else if (phase) {
+    const remaining = MatchPlay.left(phase, now());
+    const running = phase.deadline !== null && remaining > 0;
+    const clock = control && !running ? inlineClock(clockPanel, remaining, act) : add(clockPanel, 'strong', '', 'clock');
+    clock.dataset.clockMatch = match.id;
+    add(clockPanel, 'span', '').id = 'clock-status';
+    if (control) {
+      const controls = add(clockPanel, 'div', '', 'clock-controls');
+      const toggle = button(controls, running ? 'Jeda' : remaining < phase.duration ? 'Lanjutkan' : 'Mulai', () => act('clock'), true);
+      toggle.dataset.control = 'clock';
+      toggle.disabled = remaining === 0;
+      button(controls, 'Timeout', () => act('timeout')).dataset.control = 'timeout';
+      button(controls, 'Reset', () => act('reset clock')).dataset.control = 'reset';
+    }
+  }
+  if (editable && !active) {
+    const current = allMatches(state).find(item => item.id === state.active);
+    const busy = current && !current.winner;
+    button(clockPanel, busy ? 'Pindah ke pertandingan ini' : game ? 'Lanjutkan pertandingan' : 'Aktifkan pertandingan', () => {
+      if (!busy || confirm('Jeda timer pertandingan aktif dan pindah ke pertandingan ini?')) {
+        return action('activate', { matchId: id, value: state.active });
+      }
+    }, true);
+  }
 
   for (const [side, name] of names.entries()) {
     const team = add(stage, 'div', '', 'score-team');
     add(team, 'h2', name);
-    add(team, 'strong', scores[side], 'round-score');
-    add(team, 'span', 'Ronde dimenangkan', 'eyebrow');
-    if (liveControl && isPlaying) {
-      const award = button(team, '+1 poin', () => act('point', side), true);
-      award.disabled = !canPoint;
-      award.setAttribute('aria-label', 'Berikan 1 poin kepada ' + name);
-      if (game.phase === 'Round' && canPoint) {
-        const counts = add(team, 'div', '', 'penalty-controls');
-        if (!activeCount) {
-          button(counts, 'Tidak bergerak · 10 dtk', () => act('count', { side, seconds: 10 }));
-          button(counts, 'Tanpa interaksi · 15 dtk', () => act('count', { side, seconds: 15 }));
-        } else if (activeCount.side === side) {
-          add(counts, 'span', activeCount.seconds === 10 ? 'Tidak bergerak' : 'Tanpa interaksi');
-          add(counts, 'strong', '').id = 'inactivity-count';
-          add(counts, 'span', '', 'count-status').id = 'count-status';
-          get('count-status').setAttribute('role', 'status');
-          const penalty = button(counts, 'Beri poin ke ' + names[1 - side], () => act('penalty'), true);
-          penalty.id = 'penalty-point';
-          penalty.hidden = true;
-          button(counts, 'Batalkan hitungan', () => act('count', null));
-        }
+    const score = scores[side];
+    add(team, 'strong', score, 'round-score');
+    add(team, 'span', 'Skor pertandingan', 'eyebrow');
+    if (control && phase.score) {
+      const controls = add(team, 'div', '', 'score-controls');
+      for (const delta of [1, -1]) {
+        const scoreButton = button(controls, delta > 0 ? '+1' : '−1', () => act('score', { side, delta }), delta > 0);
+        scoreButton.setAttribute('aria-label', (delta > 0 ? 'Tambah' : 'Kurangi') + ' 1 poin untuk ' + name);
+        scoreButton.dataset.control = 'score-' + side + '-' + delta;
+        scoreButton.disabled = delta < 0 && score === 0;
       }
-    }
-    if (liveControl && game?.phase === 'Between rounds') {
-      if (MatchPlay.needsTimeoutTeam(game)) {
-        button(team, 'Catat sebagai pemohon sebelumnya', () => act('timeout team', side));
-      } else {
-        const available = MatchPlay.canTimeout(game, side);
-        add(team, 'p', available ? 'Timeout tersedia' : 'Timeout sudah dipakai');
-        if (available) button(team, 'Setujui timeout untuk ' + name, () => act('timeout', side));
-      }
-    }
-  }
-  const phase = match.winner ? 'Match complete' : game?.phase ?? 'Ready';
-  add(clockPanel, 'p', matchLabels[phase] + (phase === 'Round' ? ' ' + (game.rounds.length + 1) : ''), 'eyebrow');
-  if (phase === 'Timeout') add(clockPanel, 'p',
-    [0, 1].includes(game.timeoutSide) ? 'Diminta oleh ' + names[game.timeoutSide] : 'Pemohon belum dicatat');
-  if (match.winner) add(clockPanel, 'strong', names[match.teams.indexOf(match.winner)] + ' menang', 'result');
-  else if (game) {
-    const clock = add(clockPanel, 'strong', '', 'clock');
-    clock.id = 'match-clock';
-    clock.dataset.match = match.id;
-    add(clockPanel, 'span', '').id = 'clock-status';
-    if (game.timer.deadline !== null && !MatchPlay.left(game.timer, Date.now())) clock.dataset.expired = 'true';
-    if (game.timer.deadline === null && game.timer.remaining > 0 && game.timer.remaining < (phase === 'Timeout' ? 30000 : 60000) &&
-        !game.point && ['Calling', 'Preparation', 'Round', 'Timeout', 'Extra time'].includes(phase)) {
-      add(clockPanel, 'span', 'Dijeda');
     }
   }
 
-  if (referee && !match.winner && editable && state.active !== id) {
-    const busy = allMatches(state).some(item => item.id === state.active && !item.winner);
-    const activate = button(clockPanel, busy ? 'Pertandingan lain sedang aktif' : 'Aktifkan pertandingan', () => changeMatch(id, latest => {
-      if (allMatches(latest).some(item => item.id === latest.active && !item.winner)) return null;
-      latest.active = id;
-      latest.games[id] ??= MatchPlay.create();
-      return latest;
-    }), true);
-    activate.disabled = busy;
+  if (game) {
+    if (manual) {
+      const strip = add(live, 'div', '', 'result-strip');
+      if (control) button(strip, 'Sahkan hasil', () => confirmResult(match, game, names), true);
+    }
+    history(live, game, names);
   }
-  if (liveControl && game) {
-    const remaining = MatchPlay.left(game.timer, Date.now());
-    const adjustable = phase === 'Calling' || phase === 'Preparation';
-    const controls = adjustable ? add(clockPanel, 'div', '', 'clock-controls') : clockPanel;
-    if (['Calling', 'Preparation', 'Round', 'Timeout', 'Extra time'].includes(phase) && remaining && !game.point) {
-      button(controls, game.timer.deadline !== null ? 'Jeda' : remaining < (phase === 'Timeout' ? 30000 : 60000) ? 'Lanjutkan' : 'Mulai',
-        () => act('clock'), true);
-    }
-    if (adjustable) {
-      const adjust = (action, prompt) => {
-        if (game.timer.deadline === null || !MatchPlay.left(game.timer, Date.now()) || confirm(prompt)) act(action);
-      };
-      button(controls, 'Atur ulang ke 1:00', () => adjust('reset clock', 'Atur ulang timer yang sedang berjalan ke 1:00?'));
-      button(controls, 'Lewati ke 0:00', () => adjust('skip clock', 'Hentikan timer yang sedang berjalan dan lewati ke 0:00?'));
-    }
-    if (game.point) {
-      const pending = add(clockPanel, 'div', '', 'point-review');
-      add(pending, 'strong', '+1 untuk ' + names[game.point.side] + ' · Menunggu pengesahan');
-      if (Number.isFinite(game.point.elapsed)) add(pending, 'span', 'Waktu poin ' + (game.point.elapsed / 1000).toFixed(2) + ' dtk');
-      const reasons = MatchPlay.pointReasons(phase);
-      if (!game.point.reason || reasons.includes(game.point.reason)) {
-        const label = add(pending, 'label', 'Alasan poin');
-        const choice = add(label, 'select', '');
-        const placeholder = add(choice, 'option', 'Pilih alasan poin');
-        placeholder.value = '';
-        placeholder.disabled = true;
-        for (const reason of reasons) add(choice, 'option', matchLabels[reason]).value = reason;
-        choice.value = game.point.reason ?? '';
-        choice.onchange = () => act('reason', choice.value);
-      } else add(pending, 'span', matchLabels[game.point.reason] ?? game.point.reason);
-      button(pending, 'Sahkan poin dan akhiri ronde', () => act('confirm'), true).disabled = !game.point.reason;
-      button(pending, 'Batalkan poin', () => act('undo'));
-    } else if (phase === 'Round' && !remaining) {
-      button(clockPanel, 'Sahkan ronde tanpa poin', () => act('confirm'), true);
-    }
-    const next = { Calling: 'Lanjut ke persiapan', Preparation: 'Lanjut ke ronde', Timeout: 'Akhiri jeda waktu', 'Extra time': 'Lanjut ke sudden death' }[phase];
-    if (next && !remaining && !game.point) button(clockPanel, next, () => act('next'), true);
-    if (phase === 'Between rounds') {
-      button(clockPanel, 'Siapkan ronde berikutnya', () => act('next'), true);
-      if (MatchPlay.needsTimeoutTeam(game)) add(clockPanel, 'p', 'Timeout lama sudah dipakai. Catat tim pemohon untuk memulihkan jatah tim lainnya.');
-    }
-    if (phase === 'Tiebreak') {
-      const { times: fastest, winner } = MatchPlay.tiebreak(game, target);
-      for (const [side, name] of names.entries()) add(clockPanel, 'p', name + ' · ' +
-        (Number.isFinite(fastest[side]) ? (fastest[side] / 1000).toFixed(2) + ' s' : 'Belum ada waktu menjatuhkan'));
-      if (winner !== null) {
-        button(clockPanel, 'Sahkan tim tercepat: ' + names[winner], () => act('time winner', winner), true);
-      } else button(clockPanel, 'Siapkan waktu tambahan', () => act('extra'), true);
-    }
-    if (phase === 'Sudden death' && !game.point) {
-      button(clockPanel, 'Akhiri sudden death tanpa pemenang', () => {
-        if (confirm('Akhiri sudden death dan lanjut ke keputusan wasit?')) act('end sudden death');
-      });
-    }
-    if (phase === 'Referee decision') {
-      for (const [side, name] of names.entries()) {
-        button(clockPanel, 'Keputusan wasit: ' + name, () => {
-          if (confirm('Sahkan pemenang berdasarkan keputusan wasit?')) act('referee winner', side);
-        });
-      }
-    }
-    if (game.decision) {
-      add(clockPanel, 'p', names[game.decision.side] + ' menang · ' + (matchLabels[game.decision.method] ?? game.decision.method));
-      button(clockPanel, 'Sahkan hasil pertandingan', () => changeMatch(id, (latest, current) => {
-        const decision = latest.games[id]?.decision;
-        return current.winner || latest.active !== id || !decision ? null :
-          record(latest, current, current.teams[decision.side], true);
-      }), true);
-    }
-  }
-
-  if (referee && game?.rounds.length) {
-    const history = add(live, 'details', '');
-    add(history, 'summary', 'Riwayat ronde');
-    if (game.decision) add(history, 'p', 'Penentuan pemenang · ' + (matchLabels[game.decision.method] ?? game.decision.method));
-    const list = add(history, 'ol', '');
-    for (const point of game.rounds) add(list, 'li', point ?
-      names[point.side] + ' · ' + (matchLabels[point.reason] ?? point.reason) + ' · ' + (point.elapsed / 1000).toFixed(2) + ' s' : 'Tanpa poin');
-  }
-  if (editable && match.winner) {
-    if (!game) add(live, 'p', 'Hasil tercatat tanpa skor.');
+  if (editableStorage() && match.winner) {
     const other = match.teams.find(seed => seed !== match.winner);
-    button(live, 'Ubah pemenang menjadi ' + state.names[other - 1], () =>
-      changeMatch(id, (latest, current) => record(latest, current, other, false)));
+    button(live, 'Ubah pemenang menjadi ' + state.names[other - 1], () => {
+      if (confirm('Ubah pemenang dan hapus hasil pertandingan yang terpengaruh?')) {
+        return action('correct', { matchId: id });
+      }
+    });
+  }
+  if (focusKey) {
+    [...live.querySelectorAll('[data-control]')].find(node => node.dataset.control === focusKey && !node.disabled)
+      ?.focus({ preventScroll: true });
   }
   tick();
-  if (focus) {
-    const previous = [...live.querySelectorAll('button, a')].find(node => !node.disabled && node.textContent === focus);
-    (previous ?? heading).focus({ preventScroll: true });
-  }
 }
 
 function tick() {
-  const clock = get('match-clock');
-  const game = state.games[clock?.dataset.match];
-  if (!clock || !game) return;
-  const remaining = MatchPlay.left(game.timer, Date.now());
-  if (!remaining && game.timer.deadline !== null && clock.dataset.expired !== 'true') {
-    clock.dataset.expired = 'true';
-    drawLive();
-    return;
+  const timestamp = now();
+  const projectorClock = get('projector-clock');
+  if (projectorClock) {
+    const projected = allMatches(state).find(match => match.id === (state.projected ?? state.active));
+    const game = projected && state.games[projected.id];
+    const phase = game?.mode === 'manual' ? game.phases[game.selected] : null;
+    const timeout = MatchPlay.activeTimeout(game, timestamp);
+    if (projectorClock.dataset.timeout !== String(Boolean(timeout))) return drawLive();
+    const reading = time(timeout ? MatchPlay.timeoutLeft(timeout, timestamp) : phase ? MatchPlay.left(phase, timestamp) : 0);
+    if (projectorClock.textContent !== reading) projectorClock.textContent = reading;
   }
-  clock.textContent = game.phase === 'Sudden death' ? 'Tanpa batas waktu' :
-    ['Between rounds', 'Tiebreak', 'Referee decision', 'Match result'].includes(game.phase) ? '—' : time(remaining);
-  if (!remaining && game.timer.deadline !== null) clock.textContent = '00:00';
-  const status = get('clock-status');
-  if (status && !remaining) {
-    if (game.timer.deadline !== null) status.textContent = 'Waktu habis';
-    else if (['Calling', 'Preparation'].includes(game.phase)) status.textContent = 'Timer dilewati';
+  for (const clock of document.querySelectorAll('[data-clock-match]')) {
+    if (clock.closest('main[hidden]')) continue;
+    const game = state.games[clock.dataset.clockMatch];
+    const phase = game?.phases[game.selected];
+    if (!phase) continue;
+    const timeout = MatchPlay.activeTimeout(game, timestamp);
+    if ((clock.dataset.timeout === 'true') !== Boolean(timeout)) return drawLive();
+    if (timeout) {
+      clock.textContent = time(MatchPlay.timeoutLeft(timeout, timestamp));
+      continue;
+    }
+    const remaining = MatchPlay.left(phase, timestamp);
+    clock.textContent = time(remaining);
+    const status = live.contains(clock) ? get('clock-status') : null;
+    if (status) {
+      status.textContent = !remaining ? 'Waktu habis' : phase.deadline !== null ? 'Berjalan' :
+        remaining === phase.duration ? 'Siap' : 'Dijeda';
+      if (phase.deadline !== null && !remaining && !clock.dataset.expired) {
+        clock.dataset.expired = 'true';
+        if (live.querySelector('[data-control="clock"]:not(:disabled)')) drawLive();
+      }
+    }
   }
-  const count = get('inactivity-count');
-  if (count && game.count) {
-    const elapsed = Math.floor((Date.now() - game.count.started) / 1000);
-    const complete = elapsed >= game.count.seconds;
-    count.textContent = Math.min(elapsed, game.count.seconds) + ' / ' + game.count.seconds + ' dtk';
-    const message = complete ? 'Hitungan selesai' : elapsed >= 10 ? 'Beri peringatan verbal' : '';
-    const status = get('count-status');
-    if (status.textContent !== message) status.textContent = message;
-    get('penalty-point').hidden = !complete;
-  }
-}
-
-function navigate() {
-  if (route()[0] === 'referee' && navigator.locks && !ownsControls && !requesting) {
-    requesting = true;
-    navigator.locks.request('sumo-referee', { ifAvailable: true }, async lock => {
-      if (!lock || route()[0] !== 'referee') return;
-      ownsControls = true;
-      try { await new Promise(resolve => { releaseControls = resolve; drawLive(); }); }
-      finally { ownsControls = false; releaseControls = null; }
-    }).finally(() => { requesting = false; });
-  } else if (route()[0] !== 'referee') {
-    ownsControls = false;
-    releaseControls?.();
-  }
-  drawLive();
 }
 
 function refresh() {
+  if (!store) return;
   try {
-    const next = readState();
-    if (JSON.stringify(next) === JSON.stringify(state)) return;
-    state = next;
+    const latest = store.read();
+    if (storageReadable && latest.revision === state.revision) return;
+    state = latest;
+    storageReadable = true;
+    loadZoom();
     drawLive();
   } catch {
-    warn('Data bagan tersimpan tidak dapat dibaca.');
+    storageReadable = false;
+    warn('Data turnamen tersimpan tidak dapat dibaca.');
+    drawLive();
   }
 }
 
-channel?.addEventListener('message', refresh);
-window.addEventListener('storage', event => { if (event.key === key || event.key === null) refresh(); });
-window.addEventListener('hashchange', navigate);
+window.addEventListener('hashchange', () => {
+  for (const id of ['handoff-dialog', 'result-dialog']) {
+    if (get(id).open) get(id).close();
+  }
+  drawLive();
+});
+channel?.addEventListener('message', event => { if (event.data === store?.key) refresh(); });
+window.addEventListener('storage', event => { if (event.key === store?.key || event.key === null) refresh(); });
+get('result-cancel').onclick = () => get('result-dialog').close();
+drawLive();
 setInterval(tick, 150);
-navigate();

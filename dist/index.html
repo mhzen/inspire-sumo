@@ -7,35 +7,81 @@
 <meta name="page-type" content="software">
 <meta name="site-kind" content="software">
 <title>Bagan Robot Sumo · KRPY × INSPIRE 2026</title>
+<meta name="theme-color" content="#12090d">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="style.css">
 <script defer src="model.js"></script>
-<script defer src="match.js"></script><script defer src="app.js"></script><script defer src="live.js"></script>
+<script defer src="match.js"></script>
+<script defer src="tournament.js"></script>
+<script defer src="store.js"></script>
+<script defer src="workbook.js"></script>
+<script defer src="app.js"></script>
+<script defer src="live.js"></script>
+<script defer src="offline.js"></script>
 </head>
 <body>
-<main id="bracket">
+<main id="arena-picker" hidden>
 <header data-enter>
-  <div><p class="eyebrow event">KRPY × INSPIRE 2026</p><h1>Robot Sumo</h1><p id="format" class="format">64 tim · Sistem gugur</p></div>
+  <div>
+    <p class="eyebrow event">KRPY × INSPIRE 2026</p>
+    <h1>Robot Sumo</h1>
+    <h2>Pilih arena untuk laptop ini</h2>
+    <div class="arena-options">
+      <a href="#arena/1" data-arena="1">Arena 1 <small>M1–M28</small></a>
+      <a href="#arena/2" data-arena="2">Arena 2 <small>M29–M47</small></a>
+    </div>
+    <p id="offline-status" class="format" role="status"></p>
+  </div>
+</header>
+</main>
+<main id="bracket" hidden>
+<header data-enter>
+  <div>
+    <p class="eyebrow event">KRPY × INSPIRE 2026</p><h1>Robot Sumo</h1>
+    <div class="arena-options" role="group" aria-label="Arena yang ditampilkan">
+      <a href="#arena/1" data-arena="1">Arena 1 <small>M1–M28</small></a>
+      <a href="#arena/2" data-arena="2">Arena 2 <small>M29–M47</small></a>
+    </div>
+    <p id="arena-offline-status" class="format" role="status"></p>
+  </div>
   <div class="summary" aria-live="polite"><p class="eyebrow" id="summary-label">PERTANDINGAN SELESAI</p><strong id="summary"></strong><progress max="64" id="progress" aria-label="Pertandingan selesai"></progress></div>
 </header>
 <div class="workspace">
-<div class="toolbar">
-  <button id="edit" class="primary">Ubah tim</button>
+<section id="current-match" class="current-match" aria-label="Status pertandingan" hidden></section>
+<details id="handoff-results" hidden>
+  <summary id="handoff-summary">Pemenang untuk Arena 1</summary>
+  <dl id="handoff-winners"></dl>
+</details>
+<nav id="rounds" aria-label="Navigasi bagan">
+  <div id="round-buttons" role="group" aria-label="Lompat ke babak"></div>
   <div class="zoom" role="group" aria-label="Skala bagan"><button id="out" aria-label="Perkecil">−</button><button id="reset" aria-label="Kembalikan skala"></button><button id="in" aria-label="Perbesar">+</button></div>
-</div>
-<nav id="rounds" aria-label="Lompat ke babak"></nav>
-<p class="instruction">Klik pertandingan untuk mencatat skor atau melihat hasil. Klik-tahan dan tarik bagan untuk menggeser tampilan.</p>
+</nav>
+<p class="instruction">Klik pertandingan untuk melihat skor. Klik-tahan dan tarik untuk menggeser bagan.</p>
 <p id="warning" role="status" hidden></p>
 <section id="viewport" tabindex="0" aria-label="Bagan pertandingan, geser untuk melihat babak lain">
   <div id="surface"><div id="board"></div></div>
 </section>
-<div class="bracket-actions"><button id="set-default">Muat bagan bawaan</button></div>
+<div class="bracket-actions">
+  <button id="reset-score" type="button">Reset Skor</button>
+  <button id="export-all">Ekspor arena ke Excel</button>
+  <span id="reset-score-status" role="status"></span>
+</div>
 </div>
 </main><main id="live" hidden></main>
-<dialog id="editor" aria-labelledby="editor-title">
-<form id="team-form">
-  <h2 id="editor-title">Ubah tim</h2>
-  <div id="fields"></div>
-  <footer><button type="button" id="cancel">Batal</button><button class="primary">Simpan tim</button></footer>
+<dialog id="result-dialog" aria-labelledby="result-title">
+<form id="result-form">
+  <h2 id="result-title">Sahkan hasil pertandingan</h2>
+  <div id="result-summary"></div>
+  <label>Pemenang <select id="result-winner" required></select></label>
+  <footer><button type="button" id="result-cancel">Batal</button><button id="result-submit" class="primary">Sahkan hasil</button></footer>
+</form>
+</dialog>
+<dialog id="handoff-dialog" aria-labelledby="handoff-title">
+<form id="handoff-form">
+  <h2 id="handoff-title">Isi peserta</h2>
+  <div id="handoff-fields"></div>
+  <p id="handoff-error" role="alert" hidden></p>
+  <footer><button type="button" id="handoff-cancel">Batal</button><button id="handoff-submit" class="primary">Simpan peserta</button></footer>
 </form>
 </dialog>
 </body>

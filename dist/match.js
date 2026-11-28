@@ -1,8 +1,101 @@
 ﻿const MatchPlay = (() => {
   const clock = (duration = 60000) => ({ remaining: duration, deadline: null });
-  const left = (timer, now) => timer.deadline === null ? timer.remaining : Math.max(0, timer.deadline - now);
+  const left = (timer, now) => timer.deadline === null ? timer.remaining :
+    Math.min(timer.remaining, Math.max(0, timer.deadline - now));
   const create = () => ({ phase: 'Calling', timer: clock(), rounds: [], point: null, timeouts: [], count: null, decision: null });
-  const wins = game => [0, 1].map(side => game.rounds.filter(point => point?.side === side).length);
+  const scores = game => [0, 1].map(side => game.mode === 'manual'
+    ? game.phases.slice(1).reduce((total, phase) => total + phase.score[side], 0)
+    : game.rounds.filter(point => point?.side === side).length);
+  const labels = ['Persiapan', 'Ronde 1', 'Ronde 2', 'Ronde 3'];
+  const createManual = () => ({
+    mode: 'manual', selected: 0, startedAt: null, finishedAt: null,
+    phases: labels.map((_, index) => ({ duration: 60000, ...clock(), elapsed: 0, score: index ? [0, 0] : null }))
+  });
+  const elapsed = (phase, now) => phase.elapsed + phase.remaining - left(phase, now);
+  const timeoutDuration = 30000;
+  const timeoutEnd = timeout => timeout.finishedAt ?? timeout.startedAt + timeoutDuration;
+  const activeTimeout = (game, now) => game?.mode === 'manual'
+    ? game.timeouts?.find(timeout => timeout.finishedAt == null && now < timeoutEnd(timeout)) : undefined;
+  const timeoutLeft = (timeout, now) => Math.min(timeoutDuration, Math.max(0, timeoutEnd(timeout) - now));
+  const timeoutElapsed = (game, now) => (game.timeouts ?? []).reduce((total, timeout) =>
+    total + Math.max(0, Math.min(now, timeoutEnd(timeout)) - timeout.startedAt), 0);
+  function pause(phase, now) {
+    phase.elapsed = elapsed(phase, now);
+    phase.remaining = left(phase, now);
+    phase.deadline = null;
+  }
+  function pauseManual(game, now) {
+    pause(game.phases[game.selected], now);
+    const timeout = activeTimeout(game, now);
+    if (timeout) timeout.finishedAt = now;
+  }
+
+  function parseTime(value) {
+    const input = value.trim();
+    const parts = /^(\d{1,2}):([0-5]\d)$/.exec(input);
+    const seconds = parts ? Number(parts[1]) * 60 + Number(parts[2]) :
+      /^\d{1,4}$/.test(input) ? Number(input) : 0;
+    return seconds > 0 && seconds < 3600 ? seconds * 1000 : null;
+  }
+  function migrate(game, now) {
+    const manual = createManual();
+    manual.history = game;
+    manual.manualWinner = game.rounds.length > 3 || (game.rounds.length === 3 && game.phase === 'Round');
+    for (const [index, point] of game.rounds.slice(0, 3).entries()) {
+      if (point) manual.phases[index + 1].score[point.side] = 1;
+    }
+    if (!['Calling', 'Preparation'].includes(game.phase)) manual.selected = Math.min(3, game.rounds.length + 1);
+    if (['Preparation', 'Round'].includes(game.phase) && !manual.manualWinner) {
+      manual.phases[manual.selected].remaining = Math.min(60000, left(game.timer, now));
+    }
+    return manual;
+  }
+  function manualAction(game, action, value, now) {
+    if (game.finishedAt !== null) return game;
+    const next = structuredClone(game);
+    const phase = next.phases[next.selected];
+    const remaining = left(phase, now);
+    const timeout = activeTimeout(next, now);
+    if (action === 'end timeout' && timeout) {
+      timeout.finishedAt = now;
+    } else if (action === 'timeout' && !timeout) {
+      pause(phase, now);
+      (next.timeouts ??= []).push({ startedAt: now });
+    } else if (action === 'select' && Number.isInteger(value) && labels[value] && value !== next.selected) {
+      pause(phase, now);
+      next.selected = value;
+    } else if (action === 'clock' && !timeout && remaining > 0) {
+      if (phase.deadline !== null) pause(phase, now);
+      else {
+        phase.deadline = now + remaining;
+        next.startedAt ??= now;
+      }
+    } else if (action === 'reset clock' && !timeout) {
+      pause(phase, now);
+      phase.remaining = phase.duration;
+    } else if (action === 'duration' && !timeout && (!remaining || phase.deadline === null) &&
+        Number.isInteger(value) && value >= 1000 && value <= 3599000) {
+      pause(phase, now);
+      phase.duration = phase.remaining = value;
+    } else if (action === 'score' && phase.score && validSide(value?.side) && [-1, 1].includes(value.delta)) {
+      const total = scores(next)[value.side] + value.delta;
+      if (total < 0 || !Number.isSafeInteger(total)) return game;
+      const scoredPhase = value.delta < 0 && phase.score[value.side] === 0
+        ? next.phases.findLast(item => item.score?.[value.side] > 0) : phase;
+      scoredPhase.score[value.side] += value.delta;
+    } else return game;
+    return next;
+  }
+  function finalizeManual(game, side, now) {
+    if (!validSide(side) || game.finishedAt !== null) return null;
+    const [first, second] = scores(game);
+    if (!game.manualWinner && first !== second && side !== (first > second ? 0 : 1)) return null;
+    const next = structuredClone(game);
+    pauseManual(next, now);
+    next.finishedAt = now;
+    next.decision = { side, method: 'Manual' };
+    return next;
+  }
   const validSide = side => side === 0 || side === 1;
   const needsTimeoutTeam = game => game.timeout === true && !Array.isArray(game.timeouts);
   const canTimeout = (game, side) => validSide(side) && !needsTimeoutTeam(game) && !game.timeouts?.includes(side);
@@ -69,7 +162,7 @@
         return stage({ ...game, decision: { ...game.point, method: game.phase } }, 'Match result', 0);
       }
       const updated = { ...game, rounds: [...game.rounds, game.point] };
-      const [a, b] = wins(updated);
+      const [a, b] = scores(updated);
       if (Math.max(a, b) >= target || (updated.rounds.length === target * 2 - 1 && a !== b)) {
         return stage({ ...updated, decision: { side: a > b ? 0 : 1, method: 'Regulation' } }, 'Match result', 0);
       }
@@ -83,6 +176,8 @@
     }
     return game;
   }
-  return { create, wins, left, act, canTimeout, needsTimeoutTeam, tiebreak, pointReasons };
+  return { create, scores, left, act, canTimeout, needsTimeoutTeam, tiebreak, pointReasons,
+    labels, createManual, elapsed, migrate, manualAction, finalizeManual, pauseManual, parseTime,
+    activeTimeout, timeoutLeft, timeoutElapsed };
 })();
 if (typeof module !== 'undefined') module.exports = MatchPlay;

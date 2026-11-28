@@ -24,7 +24,7 @@ function run(target) {
   expire(30000); act('next'); phase('Between rounds');
   act('timeout', 1); phase('Between rounds');
   for (let i = 1; i < target; i++) { act('next'); act('clock'); point(0); }
-  phase('Match result'); assert.deepEqual(play.wins(game), [target, 0]);
+  phase('Match result'); assert.deepEqual(play.scores(game), [target, 0]);
 }
 run(2);
 run(3);
@@ -109,3 +109,53 @@ for (const [rounds, expected] of [
 }
 assert.equal(play.tiebreak({ rounds: [eject(0, 500), null, null, null, eject(1, 2000)] }, 3).winner, 0);
 console.log('Point review, penalties, per-team timeouts and tiebreak checks passed');
+const countdown = play.createManual();
+const manual = (game, action, value, at) => play.manualAction(game, action, value, at);
+assert.equal(manual(countdown, 'score', { side: 0, delta: 1 }, 0), countdown);
+let work = manual(countdown, 'clock', null, 1000);
+work = manual(work, 'select', 1, 6000);
+assert.equal(work.phases[0].remaining, 55000);
+assert.equal(work.phases[0].elapsed, 5000);
+assert.equal(work.phases[0].deadline, null);
+work = manual(work, 'duration', 10000, 6100);
+work = manual(work, 'clock', null, 8000);
+work = manual(work, 'reset clock', null, 12000);
+assert.deepEqual([work.phases[1].remaining, work.phases[1].elapsed], [10000, 4000]);
+work = manual(work, 'clock', null, 13000);
+assert.equal(play.elapsed(work.phases[1], 30000), 14000);
+assert.equal(manual(work, 'score', { side: 1, delta: -1 }, 30000), work);
+work = manual(work, 'score', { side: 0, delta: 1 }, 30000);
+work = manual(work, 'select', 2, 32000);
+assert.deepEqual(work.phases[2].score, [0, 0]);
+assert.deepEqual(work.phases[1].score, [1, 0]);
+assert.deepEqual(play.scores(work), [1, 0]);
+const corrected = manual(work, 'score', { side: 0, delta: -1 }, 32000);
+assert.deepEqual(play.scores(corrected), [0, 0]);
+assert.equal(manual(corrected, 'score', { side: 0, delta: -1 }, 32000), corrected);
+const uneven = play.createManual();
+uneven.phases[1].score = [1, 0];
+uneven.phases[2].score = [1, 0];
+uneven.phases[3].score = [0, 3];
+assert.deepEqual(play.scores(uneven), [2, 3]);
+assert.equal(play.finalizeManual(uneven, 0, 32000), null);
+assert.equal(play.finalizeManual(uneven, 1, 32000).decision.side, 1);
+assert.equal(play.finalizeManual(work, 1, 32000), null);
+const finished = play.finalizeManual(JSON.parse(JSON.stringify(work)), 0, 32000);
+assert.equal(finished.finishedAt, 32000);
+assert.equal(finished.phases[1].elapsed, 14000);
+assert.equal(play.finalizeManual(countdown, 1, 1000).decision.side, 1);
+const oldFinal = { ...play.create(), phase: 'Round', rounds: [null, null, null] };
+const migrated = play.migrate(oldFinal, 32000);
+assert.equal(migrated.selected, 3);
+assert.equal(migrated.manualWinner, true);
+assert.deepEqual(migrated.history, oldFinal);
+console.log('Manual phases, scoring, elapsed time and migration checks passed');
+assert.equal(play.parseTime('1:30'), 90000);
+assert.equal(play.parseTime('00:45'), 45000);
+assert.equal(play.parseTime('59:59'), 3599000);
+assert.equal(play.parseTime('90'), 90000);
+assert.equal(play.parseTime(' 1 '), 1000);
+assert.equal(play.parseTime('3599'), 3599000);
+for (const invalid of ['1:60', '00:00', '60:00', '0', '3600', '1.5', '-50']) {
+  assert.equal(play.parseTime(invalid), null);
+}

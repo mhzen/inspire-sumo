@@ -1,4 +1,4 @@
-﻿const assert = require('node:assert/strict');
+const assert = require('node:assert/strict');
 const bracket = require('./dist/model.js');
 const state = bracket.defaults();
 const rounds = bracket.matches(state.winners);
@@ -44,3 +44,70 @@ for (const column of bracket.matches({}, true)) {
 }
 assert.equal(Object.keys(bracket.normalize(saved).winners).length, 46);
 console.log('PDF draw checks passed');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const Tournament = require('./dist/tournament.js');
+class Element {
+  constructor() {
+    this.children = [];
+    this.style = {};
+    this.dataset = {};
+    this.classList = { add() {}, toggle() {} };
+  }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  addEventListener() {}
+  setAttribute() {}
+  find(id) {
+    return this.id === id ? this : this.children.map(child => child.find(id)).find(Boolean);
+  }
+}
+
+const html = fs.readFileSync('dist/index.html', 'utf8');
+const root = new Element();
+for (const [, id] of html.matchAll(/id="([^"]+)"/g)) {
+  const element = new Element();
+  element.id = id;
+  root.append(element);
+}
+const get = id => root.find(id);
+const previous = Tournament.fresh();
+previous.names[0] = 'Tim hasil edit';
+previous.assignments = { '0-0:0': null, '5-0:1': 1 };
+const context = vm.createContext({
+  Bracket: bracket, MatchPlay: require('./dist/match.js'), Tournament,
+  Store: require('./dist/store.js'), navigator: { locks: {} },
+  localStorage: { getItem: key => key === 'robot-sumo-turnamen-v1' ? JSON.stringify(previous) : null,
+    setItem() { throw new Error('Rendering should not write tournament data'); } },
+  document: { createElement: () => new Element(), createDocumentFragment: () => new Element(),
+    getElementById: get, querySelectorAll: () => [] },
+  location: { hash: '' }
+});
+vm.runInContext(fs.readFileSync('dist/app.js', 'utf8'), context);
+vm.runInContext('openArena(1); render()', context);
+assert.equal(get('round-buttons').children.length, 6);
+assert.match(get('round-buttons').children[0].textContent, /^64 Besar/);
+assert.match(get('round-buttons').children[5].textContent, /^Final/);
+assert.equal(get('edit'), undefined);
+assert.equal(get('set-default'), undefined);
+assert.equal(get('team-5-0-1').children[1].textContent, 'Menunggu pemenang');
+assert.equal(get('team-0-0-0').children[1].textContent, 'IRC_TWILIGHT');
+assert.equal(get('team-0-0-1').children[1].textContent, 'RVA WHITE DRAGON');
+assert.equal(get('team-0-16-0'), undefined);
+assert.equal(get('handoff-3-2').textContent, 'Isi peserta');
+assert.equal(get('board').children[0].children.filter(item => item.className === 'match').length, 28);
+const firstCard = get('board').children[0].children.find(element => element.find('team-0-0-0'));
+assert.ok(parseInt(firstCard.style.top, 10) - 15 > 16 + 22 + 20);
+const team = get('team-0-2-0');
+assert.equal(team.ondragstart, undefined);
+team.onclick();
+assert.equal(context.location.hash, '#arena/1/referee/0-2');
+context.location.hash = '#arena/2';
+vm.runInContext('openArena(route()[0]); render(); applyZoom(1)', context);
+assert.equal(get('team-0-0-0'), undefined);
+assert.ok(get('team-0-16-0'));
+assert.equal(get('board').children[0].children.filter(item => item.className === 'match').length, 19);
+assert.deepEqual(get('round-buttons').children.map(item => item.disabled), [false, false, false, true, true, true]);
+const arenaTwoCard = get('board').children[0].children.find(element => element.find('team-0-16-0'));
+assert.equal(arenaTwoCard.style.top, firstCard.style.top);
+console.log('Arena brackets show only their own matches and keep all round controls');

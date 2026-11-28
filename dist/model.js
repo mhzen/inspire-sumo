@@ -1,4 +1,4 @@
-﻿const Bracket = (() => {
+const Bracket = (() => {
   const rounds = ['64 Besar', '32 Besar', '16 Besar', 'Perempat final', 'Semifinal', 'Final'];
   let seeds = [1];
   for (let size = 2; size <= 64; size *= 2) {
@@ -41,20 +41,45 @@
     zoom: 100
   });
 
-  function matches(winners, pdfDraw = false) {
+  const openingSlots = pdfDraw => seeds.map(seed => !pdfDraw || roster[seed - 1] ? seed : null);
+
+  const slotKey = (matchId, side) => matchId + ':' + side;
+
+  function applySlots(matchId, teams, occupied, assignments, placed) {
+    for (const [side, team] of teams.entries()) {
+      const key = slotKey(matchId, side);
+      if (Object.hasOwn(assignments, key)) {
+        teams[side] = assignments[key];
+        occupied[side] = Boolean(teams[side]);
+      } else if (team && placed.has(team)) {
+        teams[side] = null;
+        occupied[side] = false;
+      } else if (team) placed.add(team);
+    }
+  }
+
+  function matches(winners, pdfDraw = false, slots = openingSlots(pdfDraw), assignments = {}) {
     const result = [];
     for (let round = 0; round < rounds.length; round++) {
       const column = [];
+      const placed = new Set(Object.entries(assignments)
+        .filter(([key, team]) => team && key.startsWith(round + '-')).map(([, team]) => team));
       for (let index = 0; index < (32 >> round); index++) {
         const id = round + '-' + index;
         const previous = result[round - 1];
-        const teams = previous
-          ? [previous[index * 2].winner, previous[index * 2 + 1].winner]
-          : seeds.slice(index * 2, index * 2 + 2).map(seed => !pdfDraw || roster[seed - 1] ? seed : null);
-        const bye = pdfDraw && round === 0 && teams.includes(null);
-        const winner = bye ? teams.find(Boolean) : teams.every(Boolean) && teams.includes(winners[id]) ? winners[id] : null;
-        const code = pdfDraw && !bye ? codes[round][round === 0 ? index / 2 : index] : null;
-        column.push({ id, round, index, teams, winner, bye, code });
+        const feeders = previous?.slice(index * 2, index * 2 + 2);
+        const teams = feeders ? feeders.map(match => match.winner) : slots.slice(index * 2, index * 2 + 2);
+        const occupied = feeders ? feeders.map(match => !match.empty) : teams.map(Boolean);
+        applySlots(id, teams, occupied, assignments, placed);
+        if (teams[0] && teams[0] === teams[1]) {
+          teams[1] = null;
+          occupied[1] = false;
+        }
+        const empty = occupied.every(value => !value);
+        const bye = !empty && occupied.includes(false);
+        const winner = bye ? teams[occupied.indexOf(true)] : teams.every(Boolean) && teams.includes(winners[id]) ? winners[id] : null;
+        const code = pdfDraw ? codes[round][round === 0 ? index / 2 : index] ?? null : null;
+        column.push({ id, round, index, teams, winner, bye, empty, code });
       }
       result.push(column);
     }
@@ -87,7 +112,45 @@
     return { next, cleared };
   }
 
-  return { rounds, defaults, defaultName, matches, normalize, changeWinner, roster };
+  function allMatches(snapshot) {
+    const assignments = snapshot.assignments ?? {};
+    const columns = matches(snapshot.winners, snapshot.pdfDraw, snapshot.slots, assignments);
+    const teams = columns[4].map(match => match.winner && (match.teams.find(seed => seed && seed !== match.winner) ?? null));
+    const occupied = columns[4].map(match => !match.empty && !match.bye);
+    const placed = new Set(Object.entries(assignments)
+      .filter(([key, team]) => team && key.startsWith('third:')).map(([, team]) => team));
+    applySlots('third', teams, occupied, assignments, placed);
+    if (teams[0] && teams[0] === teams[1]) {
+      teams[1] = null;
+      occupied[1] = false;
+    }
+    const empty = occupied.every(value => !value);
+    const bye = !empty && occupied.includes(false);
+    return [...columns.flat(), { id: 'third', round: 5, index: 0, teams, code: snapshot.pdfDraw ? 27 : null,
+      empty, bye, winner: teams.every(Boolean) && teams.includes(snapshot.winners.third) ? snapshot.winners.third : null }];
+  }
+
+  const arena = (match, pdfDraw = false) => match?.code >= 29 ||
+    (pdfDraw && match?.round === 0 && match.index >= 16) ? 2 : 1;
+  const arenaMatches = state => allMatches(state).filter(match =>
+    !state.arena || (match.code && arena(match, state.pdfDraw) === state.arena));
+
+  function handoffFeeders(match) {
+    if (match.code !== 23 && match.code !== 24) return [];
+    const round = match.round - 1;
+    const branchSize = 2 ** (round + 1);
+    const slots = openingSlots(true);
+    return [match.index * 2, match.index * 2 + 1].map(index => ({
+      code: codes[round][index],
+      teams: slots.slice(index * branchSize, (index + 1) * branchSize).filter(Boolean)
+    }));
+  }
+
+  const codeFor = (match, pdfDraw) => match.code ? 'M' + match.code :
+    pdfDraw && match.round === 0 ? 'P' + String(match.index + 1).padStart(2, '0') : match.id;
+
+  return { rounds, defaults, defaultName, matches, normalize, changeWinner, roster, allMatches, arena,
+    openingSlots, codeFor, slotKey, arenaMatches, handoffFeeders };
 })();
 
 if (typeof module !== 'undefined') module.exports = Bracket;
