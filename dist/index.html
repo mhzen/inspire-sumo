@@ -1,0 +1,42 @@
+﻿<!doctype html>
+<html lang="id" data-type="software">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Bagan pertandingan Robot Sumo KRPY × INSPIRE 2026.">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<title>Bagan Robot Sumo · KRPY × INSPIRE 2026</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="model.js"></script>
+<script defer src="match.js"></script><script defer src="app.js"></script><script defer src="live.js"></script>
+</head>
+<body>
+<main id="bracket">
+<header data-enter>
+  <div><p class="eyebrow event">KRPY × INSPIRE 2026</p><h1>Robot Sumo</h1><p id="format" class="format">64 tim · Sistem gugur</p></div>
+  <div class="summary" aria-live="polite"><p class="eyebrow" id="summary-label">PERTANDINGAN SELESAI</p><strong id="summary"></strong><progress max="64" id="progress" aria-label="Pertandingan selesai"></progress></div>
+</header>
+<div class="workspace">
+<div class="toolbar">
+  <button id="edit" class="primary">Ubah tim</button>
+  <div class="zoom" role="group" aria-label="Skala bagan"><button id="out" aria-label="Perkecil">−</button><button id="reset" aria-label="Kembalikan skala"></button><button id="in" aria-label="Perbesar">+</button></div>
+</div>
+<nav id="rounds" aria-label="Lompat ke babak"></nav>
+<p class="instruction">Klik pertandingan untuk mencatat skor atau melihat hasil. Klik-tahan dan tarik bagan untuk menggeser tampilan.</p>
+<p id="warning" role="status" hidden></p>
+<section id="viewport" tabindex="0" aria-label="Bagan pertandingan, geser untuk melihat babak lain">
+  <div id="surface"><div id="board"></div></div>
+</section>
+<div class="bracket-actions"><button id="set-default">Muat bagan bawaan</button></div>
+</div>
+</main><main id="live" hidden></main>
+<dialog id="editor" aria-labelledby="editor-title">
+<form id="team-form">
+  <h2 id="editor-title">Ubah tim</h2>
+  <div id="fields"></div>
+  <footer><button type="button" id="cancel">Batal</button><button class="primary">Simpan tim</button></footer>
+</form>
+</dialog>
+</body>
+</html>
